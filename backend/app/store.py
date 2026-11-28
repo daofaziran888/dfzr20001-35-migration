@@ -24,6 +24,9 @@ class Store:
         self._idempotency: dict[str, dict[str, Any]] = {}
         # 冻结标记：被不合格处置关联的记录 id -> True
         self._frozen: dict[tuple[str, int], str] = {}
+        # 鲜叶称重台账：同一笔物理称重（归并键）只允许一份对下游生效的称重
+        # key 见 app.services.weights.same_weighing_key
+        self._weight_intakes: dict[str, dict[str, Any]] = {}
         # 初始化建种子血缘索引
         self._build_lineage_from_seed()
 
@@ -40,6 +43,19 @@ class Store:
             if int(row.get("id", 0)) == entry_id:
                 return row
         return None
+
+    def reset(self) -> None:
+        """恢复到种子初始状态（测试隔离用）。"""
+        from app.seed import SEED_ROWS
+        self._tables = {
+            name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
+        }
+        self._lineage = {}
+        self._events = []
+        self._idempotency = {}
+        self._frozen = {}
+        self._weight_intakes = {}
+        self._build_lineage_from_seed()
 
     # ── 概览 ──
 
@@ -134,10 +150,78 @@ class Store:
     def get_frozen_reason(self, module: str, entry_id: int) -> str | None:
         return self._frozen.get((module, entry_id))
 
+    # ── 鲜叶称重台账 ──
+
+    def register_weight_intake(self, key: str, intake: dict[str, Any]) -> None:
+        """登记一笔称重台账（草稿登记时即占住归并键）。"""
+        self._weight_intakes[key] = intake
+
+    def get_weight_intake(self, key: str) -> dict[str, Any] | None:
+        return self._weight_intakes.get(key)
+
+    def list_weight_intakes(self) -> list[dict[str, Any]]:
+        return list(self._weight_intakes.values())
+
+    def find_intake_by_picking(self, picking_id: int) -> dict[str, Any] | None:
+        """按采摘记录 id 反查称重台账。"""
+        for intake in self._weight_intakes.values():
+            if int(intake.get("picking_id", 0)) == picking_id:
+                return intake
+        return None
+
+    def mark_intake_effective(self, key: str, picking_id: int,
+                              snapshot: dict[str, Any]) -> dict[str, Any] | None:
+        """把一笔称重标记为该次物理称重唯一生效的称重（登记批次时调用）。"""
+        intake = self._weight_intakes.get(key)
+        if intake is None:
+            return None
+        intake["effective"] = True
+        intake["effective_picking_id"] = picking_id
+        intake["snapshot"] = dict(snapshot)
+        intake["unit_confirmed"] = True
+        return intake
+
+    def mark_intake_supplemented(self, key: str, reading: dict[str, Any]) -> None:
+        """班组补交带单位的原秤单后，解除单位待核。"""
+        intake = self._weight_intakes.get(key)
+        if intake is None:
+            return
+        intake["unit_confirmed"] = True
+        intake["kg"] = reading["kg"]
+        intake["unit"] = reading["unit"]
+        intake["display"] = reading["display"]
+        intake["format_version"] = reading["format_version"]
+
+    def claim_intake(self, key: str, withering_id: int) -> tuple[dict[str, Any] | None, str]:
+        """萎凋工位领用鲜叶。同一笔称重只能被领用一次。
+
+        返回 (台账副本, 错误原因)；成功时错误原因为空字符串。
+        """
+        intake = self._weight_intakes.get(key)
+        if intake is None:
+            return None, "该采摘登记没有对应的称重台账"
+        if not intake.get("effective"):
+            return None, "该称重尚未登记批次，不在萎凋待办领用范围"
+        if not intake.get("unit_confirmed"):
+            return None, "该称重单位待核，需班组补交带单位的原秤单后才能领用"
+        if intake.get("claimed"):
+            return (
+                dict(intake),
+                f"该笔鲜叶已被萎凋记录 {intake.get('claimed_by')} 领用，不能重复领用",
+            )
+        intake["claimed"] = True
+        intake["claimed_by"] = withering_id
+        return dict(intake), ""
+
     # ── 重量/损耗计算辅助 ──
 
     def parse_weight(self, val: Any) -> float:
-        """将业务字段值转为公斤数。"""
+        """把通用数值字段（温度、含水率、比例等）转为浮点数。
+
+        注意：鲜叶称重的单位折算不在此处理，统一走
+        ``app.services.weights.parse_picking_weight``；这里保留旧的数值
+        强转语义，供其它非称重字段使用，也保证历史裸数字行为不变。
+        """
         try:
             return float(str(val).replace("kg", "").replace("斤", "").strip())
         except (ValueError, TypeError):

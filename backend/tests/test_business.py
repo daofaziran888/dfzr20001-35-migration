@@ -11,10 +11,24 @@ from app.services import service_for
 from app.services.pipeline import Pipeline, pipeline
 
 
-class TestGardenToPickingRelation(unittest.TestCase):
+class IsolatedTestCase(unittest.TestCase):
+    """每个用例前重置内存仓库，避免跨类共享状态（冻结、血缘等）污染。"""
+
+    def setUp(self):
+        store.reset()
+        # 门禁基础条件：默认放通已确认检测报告与认证资质
+        for r in store.rows("testing"):
+            r["status"] = "已确认"
+        for r in store.rows("certification"):
+            r["status"] = "已确认"
+            r["有效期至"] = "2027-12-31"
+
+
+class TestGardenToPickingRelation(IsolatedTestCase):
     """测试1: 茶园地块 -> 采摘批次关联校验。"""
 
     def setUp(self):
+        super().setUp()
         self.garden_svc = service_for("tea_garden")
         self.picking_svc = service_for("picking")
 
@@ -69,10 +83,11 @@ class TestGardenToPickingRelation(unittest.TestCase):
                 r["status"] = saved.get(r["id"], "草稿")
 
 
-class TestFullProcessChain(unittest.TestCase):
+class TestFullProcessChain(IsolatedTestCase):
     """测试2: 完整工序链从采摘推进到发运。"""
 
     def setUp(self):
+        super().setUp()
         # 确保门禁条件满足
         for r in store.rows("testing"):
             r["status"] = "已确认"
@@ -160,10 +175,11 @@ class TestFullProcessChain(unittest.TestCase):
         self.assertLessEqual(wc["total_loss_pct"], 100)
 
 
-class TestGradingToBlendingLink(unittest.TestCase):
+class TestGradingToBlendingLink(IsolatedTestCase):
     """测试3: 精制分级 -> 拼配配方跨模块关联。"""
 
     def setUp(self):
+        super().setUp()
         for r in store.rows("testing"):
             r["status"] = "已确认"
         for r in store.rows("certification"):
@@ -218,7 +234,7 @@ class TestGradingToBlendingLink(unittest.TestCase):
             self.assertTrue(any("未确认" in e for e in errors))
 
 
-class TestTraceCodeShipmentLink(unittest.TestCase):
+class TestTraceCodeShipmentLink(IsolatedTestCase):
     """测试4: 溯源码段 -> 发运单关联。"""
 
     def test_assign_trace_code_to_shipment(self):
@@ -254,10 +270,11 @@ class TestTraceCodeShipmentLink(unittest.TestCase):
         self.skipTest("无已确认溯源码段")
 
 
-class TestDefectFreezeDownstream(unittest.TestCase):
+class TestDefectFreezeDownstream(IsolatedTestCase):
     """测试5: 不合格处置触发下游冻结。"""
 
     def setUp(self):
+        super().setUp()
         for r in store.rows("testing"):
             r["status"] = "已确认"
         for r in store.rows("certification"):
@@ -304,7 +321,7 @@ class TestDefectFreezeDownstream(unittest.TestCase):
         self.assertGreaterEqual(frozen_count, 0)
 
 
-class TestSampleLinkToProcess(unittest.TestCase):
+class TestSampleLinkToProcess(IsolatedTestCase):
     """测试6: 样品留样关联工序节点。"""
 
     def test_sample_links_to_process_node(self):
@@ -341,7 +358,7 @@ class TestSampleLinkToProcess(unittest.TestCase):
         self.assertTrue(len(node) > 0, f"取样节点不应为空: {node}")
 
 
-class TestAuditLinksToDefects(unittest.TestCase):
+class TestAuditLinksToDefects(IsolatedTestCase):
     """测试7: 内审巡查关联不合格处置。"""
 
     def test_audit_creates_linked_defects(self):
@@ -369,7 +386,7 @@ class TestAuditLinksToDefects(unittest.TestCase):
         self.assertEqual(entry["status"], "已确认")
 
 
-class TestPipelineRouterEdgeCases(unittest.TestCase):
+class TestPipelineRouterEdgeCases(IsolatedTestCase):
     """测试8: 流水线路由边界情况。"""
 
     def test_advance_invalid_module_returns_none(self):
@@ -411,10 +428,11 @@ class TestPipelineRouterEdgeCases(unittest.TestCase):
         self.skipTest("无withering记录")
 
 
-class TestIdempotency(unittest.TestCase):
+class TestIdempotency(IsolatedTestCase):
     """幂等性测试。"""
 
     def setUp(self):
+        super().setUp()
         for r in store.rows("testing"):
             r["status"] = "已确认"
         for r in store.rows("certification"):
@@ -456,7 +474,7 @@ class TestIdempotency(unittest.TestCase):
         self.assertIn("幂等", m2)
 
 
-class TestWeightAndMoistureRecalc(unittest.TestCase):
+class TestWeightAndMoistureRecalc(IsolatedTestCase):
     """含水率回算与重量计算测试。"""
 
     def test_parse_weight_values(self):

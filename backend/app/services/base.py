@@ -74,7 +74,12 @@ class BaseModuleService:
                         "shipment_id", "shipment_no", "upstream_module", "upstream_id",
                         "fermentation_warning", "moisture_warning", "linked_defects",
                         "audit_ref", "上游工序", "上游记录ID", "批次号", "登记编号",
-                        "序号"]
+                        "序号",
+                        # 鲜叶称重 v2 格式与称重台账联动字段
+                        "重量单位", "称重回执号", "重量格式版本", "单位状态",
+                        "重量快照公斤", "重量快照展示", "称重归并键", "领用状态",
+                        "领用萎凋ID", "领用采摘ID", "领用称重公斤", "投入鲜叶公斤",
+                        "待核原因"]
         for ef in extra_fields:
             if ef in values:
                 entry[ef] = values[ef]

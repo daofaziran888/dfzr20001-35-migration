@@ -116,9 +116,10 @@
               </span>
             </div>
             <div class="node-detail" v-if="node.data">
-              ID: {{ node.entry_id }} | 
-              编号: {{ node.data['登记编号'] }} | 
-              <span v-if="node.data['鲜叶重量']">重量: {{ node.data['鲜叶重量'] }}kg</span>
+              ID: {{ node.entry_id }} |
+              编号: {{ node.data['登记编号'] }} |
+              <span v-if="node.data['重量快照展示']">重量: {{ node.data['重量快照展示'] }}（{{ node.data['重量快照公斤'] }}公斤）</span>
+              <span v-else-if="node.data['鲜叶重量']">重量: {{ node.data['鲜叶重量'] }}kg</span>
               <span v-if="node.data['产出重量']">产出: {{ node.data['产出重量'] }}kg</span>
               <span v-if="node.data['损耗率']">损耗: {{ node.data['损耗率'] }}%</span>
             </div>

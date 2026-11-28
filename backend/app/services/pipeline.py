@@ -13,6 +13,7 @@ import copy
 from typing import Any
 
 from app.store import store
+from app.services import weights
 
 
 # 制茶工序顺序（下游模块按顺序消费上游产出）
@@ -166,12 +167,12 @@ class Pipeline:
     def _compute_current_weight(self, current_module: str, current_entry: dict[str, Any],
                                 batch_no: str) -> float:
         """从批次血缘链中层层计算当前工序后的物料重量。"""
-        # 从采摘批次获取原始鲜叶重量
+        # 从采摘批次获取原始鲜叶重量（取登记时固化的公斤快照，迁移不重算历史称重）
         lineage = store.get_lineage(batch_no)
         for node in lineage:
             if node["module"] == "picking":
                 picking_data = node.get("data", {})
-                raw_weight = store.parse_weight(picking_data.get("鲜叶重量", 0))
+                raw_weight = weights.canonical_kg(picking_data)
                 # 从采摘后逐级扣减损耗
                 weight = raw_weight
                 for n in lineage:
@@ -195,8 +196,8 @@ class Pipeline:
                         weight = round(weight * (1.0 - debris), 3)
                 return max(weight, 0.0)
 
-        # 如无采摘记录，尝试从当前记录取鲜叶重量
-        return store.parse_weight(current_entry.get("鲜叶重量", 0))
+        # 如无采摘记录，尝试从当前记录取鲜叶重量（同样走快照优先的规范公斤口径）
+        return weights.canonical_kg(current_entry)
 
     def _compute_loss_rate(self, module: str, values: dict[str, Any]) -> float | None:
         """根据工序类型计算损耗率。"""
@@ -292,6 +293,12 @@ class Pipeline:
             }
             if node["module"] == "picking":
                 w["鲜叶重量"] = data.get("鲜叶重量", "")
+                if "重量快照公斤" in data:
+                    w["重量快照公斤"] = data.get("重量快照公斤")
+                if "重量快照展示" in data:
+                    w["重量快照展示"] = data.get("重量快照展示")
+                if "重量单位" in data:
+                    w["重量单位"] = data.get("重量单位")
             elif "上游重量" in data:
                 w["投入重量"] = data.get("上游重量", "")
             elif "鲜叶重量" in data:
@@ -333,11 +340,11 @@ class Pipeline:
         if node_data is None:
             return None
 
-        # 采集原始鲜叶重量
+        # 采集原始鲜叶重量（公斤快照，不重算历史）
         picking_weight = None
         for node in lineage:
             if node["module"] == "picking":
-                picking_weight = store.parse_weight(node.get("data", {}).get("鲜叶重量", 0))
+                picking_weight = weights.canonical_kg(node.get("data", {}))
                 break
 
         current_weight = store.parse_weight(node_data.get("上游重量", 0))
@@ -486,7 +493,8 @@ class Pipeline:
 
         for w in weight_chain:
             if w["module"] == "picking":
-                pw = store.parse_weight(w.get("鲜叶重量", 0))
+                pw = weights.canonical_kg({"鲜叶重量": w.get("鲜叶重量", 0),
+                                           "重量快照公斤": w.get("重量快照公斤")})
                 if pw > 0:
                     picking_weight = pw
             if "产出重量" in w:

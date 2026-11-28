@@ -28,6 +28,13 @@
       </span>
     </p>
 
+    <!-- 鲜叶称重升级：采摘待核 / 萎凋待办领用 -->
+    <WeighingPanel
+      v-if="meta.key === 'picking' || meta.key === 'withering'"
+      :mode="meta.key === 'picking' ? 'picking' : 'withering'"
+      @changed="reload"
+    />
+
     <form class="filter-bar" @submit.prevent="reload">
       <label v-for="field in filterFields" :key="field" class="filter-item">
         <span>{{ field }}</span>
@@ -52,8 +59,9 @@
             <span class="node-status-tag" :class="node.status">{{ node.status }}</span>
           </div>
           <div v-if="node.data" class="node-meta">
-            <span v-if="node.data['鲜叶重量'] || node.data['投入重量']">
-              重量: {{ node.data['鲜叶重量'] || node.data['投入重量'] }}kg
+            <span v-if="node.data['重量快照展示'] || node.data['鲜叶重量'] || node.data['投入重量']">
+              重量: {{ node.data['重量快照展示'] || node.data['鲜叶重量'] || node.data['投入重量'] }}
+              <template v-if="node.data['重量快照公斤']">（{{ node.data['重量快照公斤'] }}公斤）</template>
             </span>
             <span v-if="node.data['产出重量']">→ 产出: {{ node.data['产出重量'] }}kg</span>
           </div>
@@ -100,6 +108,15 @@
               @click="viewUpstream(row)" title="查看上游工序">
               查看上游
             </button>
+            <button
+              v-if="meta.key === 'picking'"
+              class="link reredeem-link"
+              type="button"
+              data-testid="re-record-weight"
+              @click="openReRecord(row)"
+              title="改录新格式重量（公斤/斤）">
+              改录重量
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -113,14 +130,58 @@
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
-        <label v-for="field in meta.fields" :key="field" class="create-field">
-          <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" required />
-        </label>
+        <p v-if="meta.key === 'picking'" class="weight-hint">
+          鲜叶称重新格式：填写数值并选择单位，<strong>300 斤将在后端折算为 150 公斤</strong>参与校验与萎凋领用；
+          旧设备只填裸数字的登记会进入「单位待核」。
+        </p>
+        <template v-for="field in createFormFields" :key="field">
+          <label v-if="field === '重量单位'" class="create-field">
+            <span>{{ field }}</span>
+            <select v-model="createValues[field]" :data-testid="`create-${field}`">
+              <option value="公斤">公斤</option>
+              <option value="斤">斤</option>
+              <option value="待核">待核（旧登记无单位）</option>
+            </select>
+          </label>
+          <label v-else class="create-field">
+            <span>{{ field }}</span>
+            <input v-model="createValues[field]" :data-testid="`create-${field}`"
+                   :required="isRequired(field)" />
+          </label>
+        </template>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
             {{ creating ? '提交中…' : '确认登记' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
+    <!-- 旧草稿改录新格式重量 -->
+    <div v-if="reRecordTarget" class="modal-backdrop" data-testid="rerecord-modal">
+      <form class="modal" @submit.prevent="submitReRecord">
+        <h3>改录鲜叶重量（新格式）</h3>
+        <p class="weight-hint">
+          采摘记录 #{{ reRecordTarget.id }}。先核对该笔称重状态：
+          <strong>{{ reRecordStatus?.message || '查询中…' }}</strong>
+        </p>
+        <label class="create-field">
+          <span>鲜叶重量（数值）</span>
+          <input v-model="reRecordForm.鲜叶重量" data-testid="rerecord-weight" required />
+        </label>
+        <label class="create-field">
+          <span>重量单位</span>
+          <select v-model="reRecordForm.重量单位" data-testid="rerecord-unit">
+            <option value="公斤">公斤</option>
+            <option value="斤">斤</option>
+          </select>
+        </label>
+        <p v-if="reRecordMsg" :class="reRecordOk ? 'weighing-ok' : 'error-text'">{{ reRecordMsg }}</p>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="reRecordTarget = null">取消</button>
+          <button class="btn primary" type="submit" :disabled="reRecording">
+            {{ reRecording ? '提交中…' : '确认改录' }}
           </button>
         </div>
       </form>
@@ -145,7 +206,10 @@ import {
   runAction as applyAction,
 } from '@/api/backend-service'
 import { fetchTraceChain } from '@/api/pipeline-client'
+import { fetchWeighingStatus, reRecordWeight } from '@/api/weighing-client'
+import WeighingPanel from '@/views/WeighingPanel.vue'
 import type { EntryRow } from '@/data/types'
+import type { WeighingStatus } from '@/api/weighing-client'
 
 const props = defineProps<{ moduleKey: string }>()
 const router = useRouter()
@@ -169,6 +233,9 @@ const PROCESS_NAMES: Record<string, string> = {
   trace_code: '溯源码段', shipment: '发运交接',
 }
 const isProcessModule = computed(() => PROCESS_ORDER.includes(meta.key))
+// 单位状态/领用状态由后端派生，只在列表展示，不作为登记表单项
+const DERIVED_FIELDS = new Set(['单位状态', '领用状态'])
+const createFormFields = computed(() => meta.fields.filter((f) => !DERIVED_FIELDS.has(f)))
 // 批次追溯
 const showTrace = ref(false)
 const traceBatchNo = ref('')
@@ -211,15 +278,29 @@ async function exportRows() {
 
 function openCreate() {
   createValues.value = Object.fromEntries(meta.fields.map((field) => [field, '']))
+  // 采摘称重默认按公斤登记，旧设备可改「斤」或「待核」
+  if (meta.key === 'picking') {
+    createValues.value['重量单位'] = '公斤'
+  }
   errorMessage.value = ''
   showCreate.value = true
+}
+
+// 新增的单位/领用状态列由后端在登记流程中维护，表单里不作为必填项
+const NON_REQUIRED_FIELDS = new Set(['重量单位', '单位状态', '领用状态', '生效版本', '备注说明'])
+function isRequired(field: string): boolean {
+  return !NON_REQUIRED_FIELDS.has(field)
 }
 
 async function submitCreate() {
   creating.value = true
   errorMessage.value = ''
   try {
-    const result = await createEntry(meta.key, createValues.value)
+    // 单位状态/领用状态是后端派生字段，登记时不下发，避免被前端空串覆盖
+    const payload = Object.fromEntries(
+      Object.entries(createValues.value).filter(([key]) => !['单位状态', '领用状态'].includes(key)),
+    )
+    const result = await createEntry(meta.key, payload)
     if (!result.ok) throw new Error(result.message)
     showCreate.value = false
     await reload()
@@ -227,6 +308,49 @@ async function submitCreate() {
     errorMessage.value = error instanceof Error ? error.message : '登记失败'
   } finally {
     creating.value = false
+  }
+}
+
+// ── 旧草稿改录新格式重量 ──
+const reRecordTarget = ref<EntryRow | null>(null)
+const reRecordStatus = ref<WeighingStatus | null>(null)
+const reRecordForm = ref({ 鲜叶重量: '', 重量单位: '公斤' })
+const reRecordMsg = ref('')
+const reRecordOk = ref(false)
+const reRecording = ref(false)
+
+async function openReRecord(row: EntryRow) {
+  reRecordTarget.value = row
+  reRecordMsg.value = ''
+  reRecordOk.value = false
+  reRecordForm.value = { 鲜叶重量: String(row['鲜叶重量'] ?? ''), 重量单位: '公斤' }
+  try {
+    reRecordStatus.value = await fetchWeighingStatus(Number(row.id))
+  } catch (error) {
+    reRecordStatus.value = null
+    reRecordMsg.value = error instanceof Error ? error.message : '称重状态查询失败'
+  }
+}
+
+async function submitReRecord() {
+  if (!reRecordTarget.value) return
+  reRecording.value = true
+  reRecordMsg.value = ''
+  try {
+    const result = await reRecordWeight(
+      Number(reRecordTarget.value.id),
+      reRecordForm.value.鲜叶重量,
+      reRecordForm.value.重量单位,
+    )
+    reRecordOk.value = result.ok
+    reRecordMsg.value = result.message
+    reRecordTarget.value = null
+    await reload()
+  } catch (error) {
+    reRecordOk.value = false
+    reRecordMsg.value = error instanceof Error ? error.message : '改录失败'
+  } finally {
+    reRecording.value = false
   }
 }
 
@@ -371,5 +495,39 @@ onMounted(reload)
 .trace-link:hover, .upstream-link:hover {
   background: #27ae60;
   color: white !important;
+}
+.weight-hint {
+  background: #eef6ff;
+  border-left: 3px solid #3498db;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #2c3e50;
+  border-radius: 4px;
+  line-height: 1.6;
+}
+.create-field select {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  font-size: 14px;
+  box-sizing: border-box;
+}
+.reredeem-link {
+  color: #8e44ad !important;
+  margin-left: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  border: 1px solid #8e44ad;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.reredeem-link:hover {
+  background: #8e44ad;
+  color: white !important;
+}
+.weighing-ok {
+  color: #1e7e34;
+  font-size: 13px;
 }
 </style>
